@@ -201,7 +201,7 @@ final class ClipboardStore: ObservableObject {
     }
 
     private func ignoreNextChange(upTo changeCount: Int) {
-        ignoreChangeCountUpTo = max(ignoreChangeCountUpTo, changeCount)
+        ignoreChangeCountUpTo = changeCount
     }
 
     private func baselinePasteboard() {
@@ -216,8 +216,8 @@ final class ClipboardStore: ObservableObject {
                 guard let self, self.captureGeneration == generation else { return }
                 self.captureInFlight = false
                 guard self.isRunning else { return }
-                self.lastChangeCount = max(self.lastChangeCount, changeCount)
-                self.ignoreChangeCountUpTo = max(self.ignoreChangeCountUpTo, changeCount)
+                self.lastChangeCount = changeCount
+                self.ignoreChangeCountUpTo = changeCount
             }
         }
     }
@@ -225,19 +225,26 @@ final class ClipboardStore: ObservableObject {
     private func captureIfChanged() {
         guard !captureInFlight else { return }
         let sinceChangeCount = lastChangeCount
+        let ignoreUpTo = ignoreChangeCountUpTo
         captureInFlight = true
         captureGeneration &+= 1
         let generation = captureGeneration
         scheduleCaptureTimeout(generation: generation)
         ClipboardPasteboardAccess.async { [weak self] in
             let changeCount = NSPasteboard.general.changeCount
-            let content: CapturedContent? = changeCount != sinceChangeCount
+            let content: CapturedContent? = changeCount > sinceChangeCount && changeCount > ignoreUpTo
                 ? Self.readPasteboard()
                 : nil
             Task { @MainActor in
                 guard let self, self.captureGeneration == generation else { return }
                 self.captureInFlight = false
-                guard changeCount > self.lastChangeCount else { return }
+                guard changeCount != self.lastChangeCount else { return }
+                if changeCount < self.lastChangeCount {
+                    // The pasteboard server restarted and reset changeCount; rebase so capture resumes.
+                    self.lastChangeCount = changeCount
+                    self.ignoreChangeCountUpTo = changeCount
+                    return
+                }
                 self.lastChangeCount = changeCount
                 guard changeCount > self.ignoreChangeCountUpTo else { return }
                 guard self.isRunning, let content else { return }
